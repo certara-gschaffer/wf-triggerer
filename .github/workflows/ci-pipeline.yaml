@@ -2,8 +2,8 @@ name: update_infra_helm
 
 on:
   push:
-    tags:
-      - 'v*'
+    branches:
+      - main
 
 
 jobs:
