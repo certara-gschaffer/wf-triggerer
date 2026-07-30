@@ -1,0 +1,84 @@
+name: update_infra_helm_via_pr
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to set in helm.yaml"
+        required: true
+        type: string
+
+jobs:
+  update-version:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GH_PAT }}
+      BRANCH: update-version-${{ inputs.version }}-${{ github.run_id }}
+    steps:
+      - name: Set up SSH
+        uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.GH_DEPLOY }}
+
+      - name: Trust github.com host key
+        run: ssh-keyscan -H github.com >> ~/.ssh/known_hosts
+
+      - name: Clone infra-repo
+        run: git clone git@github.com:certara-gschaffer/infra-repo.git
+
+      - name: Create branch and update version in helm.yaml
+        run: |
+          cd infra-repo
+          git checkout -b "$BRANCH"
+          sed -i "s/^version=.*/version=${{ inputs.version }}/" helm.yaml
+
+      - name: Commit and push branch
+        run: |
+          cd infra-repo
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add helm.yaml
+          git commit -m "Update version to ${{ inputs.version }}"
+          git push origin "$BRANCH"
+
+      - name: Open PR
+        id: open-pr
+        run: |
+          cd infra-repo
+          gh pr create \
+            --base main \
+            --head "$BRANCH" \
+            --title "Update version to ${{ inputs.version }}" \
+            --body "Automated version bump to ${{ inputs.version }}, triggered from wf-triggerer run ${{ github.run_id }}."
+          pr_number=$(gh pr view "$BRANCH" --json number --jq .number)
+          echo "pr_number=$pr_number" >> "$GITHUB_OUTPUT"
+
+      - name: Wait for PR to be merged (max 1 hour)
+        run: |
+          cd infra-repo
+          pr_number="${{ steps.open-pr.outputs.pr_number }}"
+          timeout_seconds=3600
+          interval_seconds=30
+          elapsed=0
+
+          while true; do
+            state=$(gh pr view "$pr_number" --json state --jq .state)
+
+            if [ "$state" = "MERGED" ]; then
+              echo "PR #$pr_number merged."
+              exit 0
+            fi
+
+            if [ "$state" = "CLOSED" ]; then
+              echo "PR #$pr_number was closed without merging."
+              exit 1
+            fi
+
+            if [ "$elapsed" -ge "$timeout_seconds" ]; then
+              echo "Timed out after ${timeout_seconds}s waiting for PR #$pr_number to be merged."
+              exit 1
+            fi
+
+            sleep "$interval_seconds"
+            elapsed=$((elapsed + interval_seconds))
+          done
